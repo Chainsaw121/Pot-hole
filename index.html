@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
+<title>Pothole Tester</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root {
+    --bg: #000; --fg: #fff; --line: #fff;
+    --go: #00e05a; --stop: #ff3030;
+    --small: #ffe600; --medium: #ff8c00; --big: #ff1a1a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 24px; line-height: 1.3; }
+  body { display: flex; flex-direction: column; }
+  nav { display: flex; border-bottom: 4px solid var(--line); }
+  nav button { flex: 1; font-size: 26px; font-weight: 800; padding: 18px 4px; background: #000; color: #fff;
+    border: none; border-right: 4px solid var(--line); }
+  nav button:last-child { border-right: none; }
+  nav button[aria-selected="true"] { background: #fff; color: #000; }
+  main { flex: 1; overflow: auto; }
+  section { display: none; padding: 16px; }
+  section.active { display: block; }
+  #mapView.active { display: flex; flex-direction: column; height: 100%; padding: 0; }
+  .big { display: block; width: 100%; font-size: 48px; font-weight: 900; padding: 32px 8px; margin: 0 0 16px;
+    border: 6px solid #fff; border-radius: 16px; color: #000; }
+  #startBtn { background: var(--go); }
+  #stopBtn { background: var(--stop); }
+  .big:disabled { background: #333; color: #888; border-color: #666; }
+  .status { border: 4px solid #fff; border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; }
+  .status p { margin: 6px 0; }
+  .status strong { font-size: 30px; }
+  #state { font-size: 36px; font-weight: 900; }
+  #flash { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .4s; }
+  .btn { display: block; width: 100%; font-size: 30px; font-weight: 800; padding: 20px 8px; margin: 0 0 16px;
+    background: #fff; color: #000; border: 4px solid #fff; border-radius: 12px; }
+  .btn.danger { background: #000; color: var(--big); border-color: var(--big); }
+  label { display: block; font-size: 28px; font-weight: 800; margin-bottom: 8px; }
+  input[type=range] { width: 100%; height: 60px; accent-color: #fff; }
+  .row { display: flex; justify-content: space-between; font-size: 22px; }
+  #map { flex: 1; min-height: 300px; }
+  .legend { display: flex; gap: 8px; padding: 10px; border-top: 4px solid #fff; font-size: 24px; font-weight: 800; justify-content: space-around; }
+  .dot { display: inline-block; width: 26px; height: 26px; border-radius: 50%; border: 3px solid #000; outline: 2px solid #fff; vertical-align: middle; margin-right: 6px; }
+  .help { font-size: 22px; }
+  .leaflet-popup-content { font-size: 20px; }
+</style>
+</head>
+<body>
+<nav role="tablist">
+  <button role="tab" aria-selected="true" data-view="driveView">Drive</button>
+  <button role="tab" aria-selected="false" data-view="mapView">Map</button>
+  <button role="tab" aria-selected="false" data-view="setView">Settings</button>
+</nav>
+<main>
+  <section id="driveView" class="active">
+    <button id="startBtn" class="big">START</button>
+    <button id="stopBtn" class="big" disabled>STOP</button>
+    <div class="status" aria-live="polite">
+      <p id="state">Stopped</p>
+      <p>Bumps this drive: <strong id="driveCount">0</strong></p>
+      <p>All saved bumps: <strong id="totalCount">0</strong></p>
+      <p>Last bump: <strong id="lastBump">none</strong></p>
+      <p>GPS: <strong id="gps">off</strong></p>
+      <p>Shake now: <strong id="live">0.00 g</strong></p>
+    </div>
+  </section>
+
+  <section id="mapView">
+    <div id="map"></div>
+    <div class="legend">
+      <span><span class="dot" style="background:var(--small)"></span>Small</span>
+      <span><span class="dot" style="background:var(--medium)"></span>Medium</span>
+      <span><span class="dot" style="background:var(--big)"></span>Big</span>
+    </div>
+  </section>
+
+  <section id="setView">
+    <label for="sens">Bump threshold: <span id="sensVal"></span></label>
+    <input id="sens" type="range" min="0.2" max="2.0" step="0.05">
+    <div class="row"><span>More bumps</span><span>Fewer bumps</span></div>
+    <p class="help">Lower number = more sensitive. Strength is in g (1 g = the pull of gravity).
+      Small: under 1.2 g. Medium: 1.2 to 2 g. Big: 2 g or more.</p>
+    <button id="csvBtn" class="btn">Download CSV</button>
+    <button id="clearBtn" class="btn danger">Delete all bumps</button>
+  </section>
+</main>
+<div id="flash"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+(function () {
+  "use strict";
+  var KEY_BUMPS = "potholeBumps", KEY_SENS = "potholeThreshold";
+  var G = 9.81;
+  var COOLDOWN_MS = 1000;   // ignore a second bump within 1 second
+  var COLORS = { small: "#ffe600", medium: "#ff8c00", big: "#ff1a1a" };
+
+  function $(id) { return document.getElementById(id); }
+  function load(key, fallback) {
+    try { var v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); }
+    catch (e) { return fallback; }
+  }
+  function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
+
+  var bumps = load(KEY_BUMPS, []);
+  var threshold = load(KEY_SENS, 0.8);
+  var recording = false, driveCount = 0, lastBumpTime = 0;
+  var lastFix = null, watchId = null, wakeLock = null;
+  var gravity = null; // low-pass estimate, used only if the phone gives no "acceleration"
+  var peak = 0, peakTimer = null;
+
+  function sizeOf(g) { return g >= 2 ? "big" : g >= 1.2 ? "medium" : "small"; }
+
+  // ---------- tabs ----------
+  var tabs = document.querySelectorAll("nav button");
+  tabs.forEach(function (t) {
+    t.addEventListener("click", function () {
+      tabs.forEach(function (b) { b.setAttribute("aria-selected", b === t ? "true" : "false"); });
+      document.querySelectorAll("section").forEach(function (s) {
+        s.classList.toggle("active", s.id === t.dataset.view);
+      });
+      if (t.dataset.view === "mapView") showMap();
+    });
+  });
+
+  // ---------- counts ----------
+  function updateCounts() {
+    $("driveCount").textContent = driveCount;
+    $("totalCount").textContent = bumps.length;
+  }
+
+  // ---------- settings ----------
+  var sens = $("sens");
+  sens.value = threshold;
+  function showSens() { $("sensVal").textContent = Number(threshold).toFixed(2) + " g"; }
+  showSens();
+  sens.addEventListener("input", function () { threshold = parseFloat(sens.value); showSens(); save(KEY_SENS, threshold); });
+
+  // ---------- motion ----------
+  function onMotion(e) {
+    var a = e.acceleration, mag;
+    if (a && a.x !== null) {
+      mag = Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+    } else {
+      var ag = e.accelerationIncludingGravity;
+      if (!ag || ag.x === null) return;
+      if (!gravity) gravity = { x: ag.x, y: ag.y, z: ag.z };
+      var k = 0.9;
+      gravity.x = k * gravity.x + (1 - k) * ag.x;
+      gravity.y = k * gravity.y + (1 - k) * ag.y;
+      gravity.z = k * gravity.z + (1 - k) * ag.z;
+      var dx = ag.x - gravity.x, dy = ag.y - gravity.y, dz = ag.z - gravity.z;
+      mag = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    var g = mag / G;
+    if (g > peak) peak = g;
+    var now = Date.now();
+    if (g >= threshold && now - lastBumpTime > COOLDOWN_MS) {
+      lastBumpTime = now;
+      // wait 150 ms to catch the top of the bump, then save
+      setTimeout(function () { recordBump(Math.max(g, peak)); }, 150);
+    }
+  }
+
+  // live readout, refreshed 4 times a second
+  function tickLive() {
+    $("live").textContent = peak.toFixed(2) + " g";
+    peak = 0;
+  }
+
+  function recordBump(g) {
+    var b = {
+      time: new Date().toISOString(),
+      lat: lastFix ? lastFix.lat : null,
+      lon: lastFix ? lastFix.lon : null,
+      accuracy_m: lastFix ? lastFix.acc : null,
+      speed_kmh: lastFix && lastFix.speed !== null ? lastFix.speed : null,
+      strength_g: Math.round(g * 100) / 100,
+      size: sizeOf(g)
+    };
+    bumps.push(b);
+    save(KEY_BUMPS, bumps);
+    driveCount++;
+    updateCounts();
+    $("lastBump").textContent = b.size.toUpperCase() + " " + b.strength_g.toFixed(2) + " g" + (b.lat === null ? " (no GPS)" : "");
+    var f = $("flash");
+    f.style.background = COLORS[b.size];
+    f.style.transition = "none"; f.style.opacity = "0.7";
+    setTimeout(function () { f.style.transition = "opacity .4s"; f.style.opacity = "0"; }, 50);
+    if (navigator.vibrate) navigator.vibrate(150);
+    if (mapReady) addDot(b);
+  }
+
+  // ---------- GPS ----------
+  function startGps() {
+    if (!navigator.geolocation) { $("gps").textContent = "not available"; return; }
+    $("gps").textContent = "searching…";
+    watchId = navigator.geolocation.watchPosition(function (p) {
+      lastFix = {
+        lat: p.coords.latitude, lon: p.coords.longitude, acc: Math.round(p.coords.accuracy),
+        speed: p.coords.speed === null ? null : Math.round(p.coords.speed * 3.6)
+      };
+      $("gps").textContent = "OK, within " + lastFix.acc + " m";
+    }, function (err) {
+      $("gps").textContent = err.code === 1 ? "blocked — allow location" : "no signal";
+    }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+  }
+
+  // ---------- screen wake ----------
+  function keepAwake() {
+    if (!("wakeLock" in navigator) || !recording) return;
+    navigator.wakeLock.request("screen").then(function (l) { wakeLock = l; }).catch(function () {});
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible" && recording) keepAwake();
+  });
+
+  // ---------- start / stop ----------
+  var liveTimer = null;
+  $("startBtn").addEventListener("click", function () {
+    function go() {
+      recording = true; driveCount = 0; gravity = null;
+      window.addEventListener("devicemotion", onMotion);
+      startGps(); keepAwake();
+      liveTimer = setInterval(tickLive, 250);
+      $("startBtn").disabled = true; $("stopBtn").disabled = false;
+      $("state").textContent = "RECORDING";
+      $("state").style.color = "#00e05a";
+      updateCounts();
+    }
+    if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+      DeviceMotionEvent.requestPermission().then(function (r) { if (r === "granted") go(); }).catch(go);
+    } else { go(); }
+  });
+  $("stopBtn").addEventListener("click", function () {
+    recording = false;
+    window.removeEventListener("devicemotion", onMotion);
+    if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    watchId = null;
+    if (wakeLock) { wakeLock.release().catch(function () {}); wakeLock = null; }
+    clearInterval(liveTimer);
+    $("startBtn").disabled = false; $("stopBtn").disabled = true;
+    $("state").textContent = "Stopped"; $("state").style.color = "";
+    $("gps").textContent = "off"; $("live").textContent = "0.00 g";
+  });
+
+  // ---------- map ----------
+  var map = null, layer = null, mapReady = false;
+  function addDot(b) {
+    if (b.lat === null) return;
+    var r = b.size === "big" ? 14 : b.size === "medium" ? 11 : 8;
+    L.circleMarker([b.lat, b.lon], {
+      radius: r, color: "#000", weight: 3, fillColor: COLORS[b.size], fillOpacity: 1
+    }).bindPopup("<b>" + b.size.toUpperCase() + "</b><br>" + b.strength_g.toFixed(2) + " g<br>" +
+      new Date(b.time).toLocaleString()).addTo(layer);
+  }
+  function showMap() {
+    if (typeof L === "undefined") { $("map").textContent = "Map could not load. Check your internet."; return; }
+    if (!map) {
+      map = L.map("map");
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19, attribution: "&copy; OpenStreetMap contributors"
+      }).addTo(map);
+      layer = L.layerGroup().addTo(map);
+      mapReady = true;
+    }
+    layer.clearLayers();
+    var pts = [];
+    bumps.forEach(function (b) { addDot(b); if (b.lat !== null) pts.push([b.lat, b.lon]); });
+    setTimeout(function () {
+      map.invalidateSize();
+      if (pts.length) map.fitBounds(pts, { padding: [30, 30], maxZoom: 17 });
+      else if (lastFix) map.setView([lastFix.lat, lastFix.lon], 15);
+      else map.setView([44.65, -63.57], 12);
+    }, 50);
+  }
+
+  // ---------- CSV ----------
+  $("csvBtn").addEventListener("click", function () {
+    var cols = ["time", "lat", "lon", "accuracy_m", "speed_kmh", "strength_g", "size"];
+    var lines = [cols.join(",")];
+    bumps.forEach(function (b) {
+      lines.push(cols.map(function (c) { return b[c] === null || b[c] === undefined ? "" : b[c]; }).join(","));
+    });
+    var blob = new Blob([lines.join("\n")], { type: "text/csv" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "bumps-" + new Date().toISOString().slice(0, 10) + ".csv";
+    document.body.appendChild(a); a.click(); a.remove();
+  });
+
+  // ---------- delete (tap twice) ----------
+  var clearArmed = false, clearTimer = null;
+  $("clearBtn").addEventListener("click", function () {
+    var btn = $("clearBtn");
+    if (!clearArmed) {
+      clearArmed = true; btn.textContent = "Tap again to delete ALL";
+      clearTimer = setTimeout(function () { clearArmed = false; btn.textContent = "Delete all bumps"; }, 4000);
+      return;
+    }
+    clearTimeout(clearTimer); clearArmed = false;
+    bumps = []; save(KEY_BUMPS, bumps); driveCount = 0; updateCounts();
+    if (layer) layer.clearLayers();
+    btn.textContent = "Deleted";
+    setTimeout(function () { btn.textContent = "Delete all bumps"; }, 2000);
+  });
+
+  updateCounts();
+})();
+</script>
+</body>
+</html>
