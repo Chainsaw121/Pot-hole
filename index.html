@@ -64,7 +64,8 @@
       <p>All saved bumps: <strong id="totalCount">0</strong></p>
       <p>Last bump: <strong id="lastBump">none</strong></p>
       <p>GPS: <strong id="gps">off</strong></p>
-      <p>Shake now: <strong id="live">0.00 g</strong></p>
+      <p>Jolt now: <strong id="live">0.00 g</strong></p>
+      <p>Engine hum: <strong id="noise">0.00 g</strong></p>
     </div>
   </section>
 
@@ -81,7 +82,7 @@
     <label for="sens">Bump threshold: <span id="sensVal"></span></label>
     <input id="sens" type="range" min="0.2" max="2.0" step="0.05">
     <div class="row"><span>More bumps</span><span>Fewer bumps</span></div>
-    <p class="help">Lower number = more sensitive. Strength is in g (1 g = the pull of gravity).
+    <p class="help">Lower number = more sensitive. Strength is the jolt above the steady engine hum, in g (1 g = the pull of gravity). Works with the phone in any position.
       Small: under 1.2 g. Medium: 1.2 to 2 g. Big: 2 g or more.</p>
     <button id="csvBtn" class="btn">Download CSV</button>
     <button id="clearBtn" class="btn danger">Delete all bumps</button>
@@ -110,7 +111,9 @@
   var recording = false, driveCount = 0, lastBumpTime = 0;
   var lastFix = null, watchId = null, wakeLock = null;
   var gravity = null; // low-pass estimate, used only if the phone gives no "acceleration"
-  var peak = 0, peakTimer = null;
+  var peak = 0;
+  var noise = 0, lastT = 0, warmUntil = 0;
+  var NOISE_SECONDS = 2;   // how fast the app learns the steady engine hum
 
   function sizeOf(g) { return g >= 2 ? "big" : g >= 1.2 ? "medium" : "small"; }
 
@@ -155,19 +158,29 @@
       var dx = ag.x - gravity.x, dy = ag.y - gravity.y, dz = ag.z - gravity.z;
       mag = Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
-    var g = mag / G;
-    if (g > peak) peak = g;
+    // mag is the total jolt from all 3 directions, so phone orientation does not matter
     var now = Date.now();
-    if (g >= threshold && now - lastBumpTime > COOLDOWN_MS) {
+    var dt = lastT ? Math.min((now - lastT) / 1000, 0.5) : 0.02;
+    lastT = now;
+    var g = mag / G;
+    // jolt = how far this moment rises above the steady engine and road hum
+    var jolt = Math.max(0, g - noise);
+    // learn the steady hum slowly, and do not let bumps raise it
+    if (jolt < threshold) noise += (g - noise) * (dt / (NOISE_SECONDS + dt));
+    if (jolt > peak) peak = jolt;
+    if (now < warmUntil) return;   // first 2 seconds: just learn the hum
+    if (jolt >= threshold && now - lastBumpTime > COOLDOWN_MS) {
       lastBumpTime = now;
+      var j = jolt;
       // wait 150 ms to catch the top of the bump, then save
-      setTimeout(function () { recordBump(Math.max(g, peak)); }, 150);
+      setTimeout(function () { recordBump(Math.max(j, peak)); }, 150);
     }
   }
 
   // live readout, refreshed 4 times a second
   function tickLive() {
     $("live").textContent = peak.toFixed(2) + " g";
+    $("noise").textContent = noise.toFixed(2) + " g";
     peak = 0;
   }
 
@@ -179,6 +192,7 @@
       accuracy_m: lastFix ? lastFix.acc : null,
       speed_kmh: lastFix && lastFix.speed !== null ? lastFix.speed : null,
       strength_g: Math.round(g * 100) / 100,
+      noise_g: Math.round(noise * 100) / 100,
       size: sizeOf(g)
     };
     bumps.push(b);
@@ -223,6 +237,7 @@
   $("startBtn").addEventListener("click", function () {
     function go() {
       recording = true; driveCount = 0; gravity = null;
+      noise = 0; lastT = 0; warmUntil = Date.now() + 2000;
       window.addEventListener("devicemotion", onMotion);
       startGps(); keepAwake();
       liveTimer = setInterval(tickLive, 250);
@@ -280,7 +295,7 @@
 
   // ---------- CSV ----------
   $("csvBtn").addEventListener("click", function () {
-    var cols = ["time", "lat", "lon", "accuracy_m", "speed_kmh", "strength_g", "size"];
+    var cols = ["time", "lat", "lon", "accuracy_m", "speed_kmh", "strength_g", "noise_g", "size"];
     var lines = [cols.join(",")];
     bumps.forEach(function (b) {
       lines.push(cols.map(function (c) { return b[c] === null || b[c] === undefined ? "" : b[c]; }).join(","));
