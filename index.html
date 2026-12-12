@@ -38,9 +38,27 @@
   .btn { display: block; width: 100%; font-size: 30px; font-weight: 800; padding: 20px 8px; margin: 0 0 16px;
     background: #fff; color: #000; border: 4px solid #fff; border-radius: 12px; }
   .btn.danger { background: #000; color: var(--big); border-color: var(--big); }
-  label { display: block; font-size: 28px; font-weight: 800; margin-bottom: 8px; }
-  input[type=range] { width: 100%; height: 60px; accent-color: #fff; }
-  .row { display: flex; justify-content: space-between; font-size: 22px; }
+  h2 { font-size: 30px; margin: 8px 0 12px; }
+  .presets { display: flex; gap: 8px; margin-bottom: 8px; }
+  .presets button { flex: 1; font-size: 22px; font-weight: 800; padding: 16px 4px; background: #000; color: #fff;
+    border: 4px solid #fff; border-radius: 12px; }
+  .presets button[aria-pressed="true"] { background: #fff; color: #000; }
+  #presetName { font-size: 22px; margin: 0 0 16px; }
+  .stepper { border: 4px solid #fff; border-radius: 12px; padding: 10px 12px; margin-bottom: 14px; }
+  .stepper .name { font-size: 24px; font-weight: 800; }
+  .stepper .ctl { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+  .stepper button { width: 80px; height: 72px; font-size: 44px; font-weight: 900; background: #fff; color: #000;
+    border: none; border-radius: 12px; }
+  .stepper output { flex: 1; text-align: center; font-size: 38px; font-weight: 900; }
+  .pop { font-size: 20px; min-width: 230px; }
+  .pop .head { font-size: 24px; font-weight: 900; }
+  .pop .labels { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .pop .labels button { font-size: 18px; font-weight: 800; padding: 10px 8px; background: #fff; color: #000;
+    border: 3px solid #000; border-radius: 8px; }
+  .pop .labels button[aria-pressed="true"] { background: #000; color: #fff; }
+  .pop input { width: 100%; font-size: 20px; padding: 8px; border: 3px solid #000; border-radius: 8px; }
+  .pop .del { width: 100%; margin-top: 10px; font-size: 20px; font-weight: 900; padding: 12px; background: #fff;
+    color: #c00000; border: 3px solid #c00000; border-radius: 8px; }
   #map { flex: 1; min-height: 300px; }
   .legend { display: flex; gap: 8px; padding: 10px; border-top: 4px solid #fff; font-size: 24px; font-weight: 800; justify-content: space-around; }
   .dot { display: inline-block; width: 26px; height: 26px; border-radius: 50%; border: 3px solid #000; outline: 2px solid #fff; vertical-align: middle; margin-right: 6px; }
@@ -79,11 +97,35 @@
   </section>
 
   <section id="setView">
-    <label for="sens">Bump threshold: <span id="sensVal"></span></label>
-    <input id="sens" type="range" min="0.2" max="2.0" step="0.05">
-    <div class="row"><span>More bumps</span><span>Fewer bumps</span></div>
-    <p class="help">Lower number = more sensitive. Strength is the jolt above the steady engine hum, in g (1 g = the pull of gravity). Works with the phone in any position.
-      Small: under 1.2 g. Medium: 1.2 to 2 g. Big: 2 g or more.</p>
+    <h2>Presets</h2>
+    <div class="presets">
+      <button data-preset="smooth">Smooth roads</button>
+      <button data-preset="normal">Normal</button>
+      <button data-preset="rough">Rough roads</button>
+    </div>
+    <p id="presetName"></p>
+
+    <div class="stepper">
+      <div class="name">Bump threshold</div>
+      <div class="ctl"><button data-key="threshold" data-dir="-1" aria-label="Lower threshold">−</button>
+        <output id="v_threshold"></output>
+        <button data-key="threshold" data-dir="1" aria-label="Raise threshold">+</button></div>
+    </div>
+    <div class="stepper">
+      <div class="name">Medium starts at</div>
+      <div class="ctl"><button data-key="medium" data-dir="-1" aria-label="Lower medium">−</button>
+        <output id="v_medium"></output>
+        <button data-key="medium" data-dir="1" aria-label="Raise medium">+</button></div>
+    </div>
+    <div class="stepper">
+      <div class="name">Big starts at</div>
+      <div class="ctl"><button data-key="big" data-dir="-1" aria-label="Lower big">−</button>
+        <output id="v_big"></output>
+        <button data-key="big" data-dir="1" aria-label="Raise big">+</button></div>
+    </div>
+    <p class="help">Threshold: lower = more bumps saved. Medium and Big set the dot colours on the map,
+      and changing them recolours bumps you already have. Strength is the jolt above the steady engine hum,
+      in g (1 g = the pull of gravity). Works with the phone in any position.</p>
     <button id="csvBtn" class="btn">Download CSV</button>
     <button id="clearBtn" class="btn danger">Delete all bumps</button>
   </section>
@@ -106,8 +148,23 @@
   }
   function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
 
+  var KEY_SET = "potholeSettings";
+  var PRESETS = {
+    smooth: { threshold: 0.4, medium: 0.8, big: 1.4 },
+    normal: { threshold: 0.8, medium: 1.2, big: 2.0 },
+    rough:  { threshold: 1.2, medium: 1.8, big: 2.8 }
+  };
+  var PRESET_NAMES = { smooth: "Smooth roads", normal: "Normal", rough: "Rough roads" };
+  var STEP = { threshold: 0.05, medium: 0.1, big: 0.1 };
+  var LIMIT = { min: 0.1, max: 5 };
+
   var bumps = load(KEY_BUMPS, []);
-  var threshold = load(KEY_SENS, 0.8);
+  bumps.forEach(function (b, i) { if (!b.id) b.id = b.time + "-" + i; if (b.label === undefined) b.label = ""; });
+  var set = load(KEY_SET, null);
+  if (!set) {
+    set = { threshold: load(KEY_SENS, 0.8), medium: 1.2, big: 2.0 };
+  }
+  var threshold = set.threshold;
   var recording = false, driveCount = 0, lastBumpTime = 0;
   var lastFix = null, watchId = null, wakeLock = null;
   var gravity = null; // low-pass estimate, used only if the phone gives no "acceleration"
@@ -115,7 +172,7 @@
   var noise = 0, lastT = 0, warmUntil = 0;
   var NOISE_SECONDS = 2;   // how fast the app learns the steady engine hum
 
-  function sizeOf(g) { return g >= 2 ? "big" : g >= 1.2 ? "medium" : "small"; }
+  function sizeOf(g) { return g >= set.big ? "big" : g >= set.medium ? "medium" : "small"; }
 
   // ---------- tabs ----------
   var tabs = document.querySelectorAll("nav button");
@@ -136,11 +193,43 @@
   }
 
   // ---------- settings ----------
-  var sens = $("sens");
-  sens.value = threshold;
-  function showSens() { $("sensVal").textContent = Number(threshold).toFixed(2) + " g"; }
-  showSens();
-  sens.addEventListener("input", function () { threshold = parseFloat(sens.value); showSens(); save(KEY_SENS, threshold); });
+  function round2(x) { return Math.round(x * 100) / 100; }
+  function showSettings() {
+    ["threshold", "medium", "big"].forEach(function (k) { $("v_" + k).textContent = set[k].toFixed(2) + " g"; });
+    var match = null;
+    Object.keys(PRESETS).forEach(function (p) {
+      var s = PRESETS[p];
+      if (s.threshold === set.threshold && s.medium === set.medium && s.big === set.big) match = p;
+    });
+    document.querySelectorAll(".presets button").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.dataset.preset === match ? "true" : "false");
+    });
+    $("presetName").textContent = "Using: " + (match ? PRESET_NAMES[match] : "Custom");
+  }
+  function applySettings() {
+    threshold = set.threshold;
+    save(KEY_SET, set);
+    showSettings();
+    if (mapReady) redrawDots();
+  }
+  document.querySelectorAll(".presets button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var p = PRESETS[b.dataset.preset];
+      set = { threshold: p.threshold, medium: p.medium, big: p.big };
+      applySettings();
+    });
+  });
+  document.querySelectorAll(".stepper button").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var k = b.dataset.key, v = round2(set[k] + STEP[k] * Number(b.dataset.dir));
+      v = Math.min(LIMIT.max, Math.max(LIMIT.min, v));
+      // keep Big above Medium
+      if (k === "medium" && v >= set.big) v = round2(set.big - 0.1);
+      if (k === "big" && v <= set.medium) v = round2(set.medium + 0.1);
+      set[k] = v;
+      applySettings();
+    });
+  });
 
   // ---------- motion ----------
   function onMotion(e) {
@@ -186,6 +275,8 @@
 
   function recordBump(g) {
     var b = {
+      id: Date.now() + "-" + Math.floor(Math.random() * 1e6),
+      label: "",
       time: new Date().toISOString(),
       lat: lastFix ? lastFix.lat : null,
       lon: lastFix ? lastFix.lon : null,
@@ -264,13 +355,67 @@
 
   // ---------- map ----------
   var map = null, layer = null, mapReady = false;
+  var LABELS = ["Pothole", "Speed bump", "Rail crossing", "Manhole", "Not a bump"];
+
   function addDot(b) {
     if (b.lat === null) return;
-    var r = b.size === "big" ? 14 : b.size === "medium" ? 11 : 8;
-    L.circleMarker([b.lat, b.lon], {
-      radius: r, color: "#000", weight: 3, fillColor: COLORS[b.size], fillOpacity: 1
-    }).bindPopup("<b>" + b.size.toUpperCase() + "</b><br>" + b.strength_g.toFixed(2) + " g<br>" +
-      new Date(b.time).toLocaleString()).addTo(layer);
+    var size = sizeOf(b.strength_g);
+    var r = size === "big" ? 16 : size === "medium" ? 13 : 10;
+    var m = L.circleMarker([b.lat, b.lon], {
+      radius: r, color: "#000", weight: 3, fillColor: COLORS[size], fillOpacity: 1
+    });
+    m.bindPopup(function () { return popupFor(b, m); }, { maxWidth: 300, minWidth: 240, autoPanPaddingTopLeft: [60, 20] });
+    m.addTo(layer);
+  }
+
+  function redrawDots() {
+    layer.clearLayers();
+    bumps.forEach(addDot);
+  }
+
+  function popupFor(b, marker) {
+    var el = document.createElement("div");
+    el.className = "pop";
+    var size = sizeOf(b.strength_g);
+    el.innerHTML = '<div class="head"></div><div class="when"></div>' +
+      '<div class="cur"></div><div class="labels"></div>' +
+      '<input type="text" placeholder="Or type your own label" aria-label="Your own label">' +
+      '<button class="del">Delete this bump</button>';
+    el.querySelector(".head").textContent = size.toUpperCase() + "  " + b.strength_g.toFixed(2) + " g";
+    el.querySelector(".when").textContent = new Date(b.time).toLocaleString();
+    function showLabel() {
+      el.querySelector(".cur").textContent = "Label: " + (b.label || "none");
+      el.querySelectorAll(".labels button").forEach(function (x) {
+        x.setAttribute("aria-pressed", x.textContent === b.label ? "true" : "false");
+      });
+    }
+    function setLabel(t) { b.label = t; save(KEY_BUMPS, bumps); showLabel(); }
+    var box = el.querySelector(".labels");
+    LABELS.forEach(function (t) {
+      var btn = document.createElement("button");
+      btn.textContent = t;
+      btn.addEventListener("click", function () { setLabel(b.label === t ? "" : t); });
+      box.appendChild(btn);
+    });
+    var input = el.querySelector("input");
+    if (LABELS.indexOf(b.label) < 0) input.value = b.label;
+    input.addEventListener("change", function () { setLabel(input.value.trim()); });
+    var del = el.querySelector(".del"), armed = false;
+    del.addEventListener("click", function () {
+      if (!armed) {
+        armed = true; del.textContent = "Tap again to delete";
+        setTimeout(function () { armed = false; del.textContent = "Delete this bump"; }, 4000);
+        return;
+      }
+      bumps = bumps.filter(function (x) { return x.id !== b.id; });
+      save(KEY_BUMPS, bumps);
+      map.closePopup();
+      layer.removeLayer(marker);
+      updateCounts();
+    });
+    L.DomEvent.disableClickPropagation(el);
+    showLabel();
+    return el;
   }
   function showMap() {
     if (typeof L === "undefined") { $("map").textContent = "Map could not load. Check your internet."; return; }
@@ -282,9 +427,9 @@
       layer = L.layerGroup().addTo(map);
       mapReady = true;
     }
-    layer.clearLayers();
+    redrawDots();
     var pts = [];
-    bumps.forEach(function (b) { addDot(b); if (b.lat !== null) pts.push([b.lat, b.lon]); });
+    bumps.forEach(function (b) { if (b.lat !== null) pts.push([b.lat, b.lon]); });
     setTimeout(function () {
       map.invalidateSize();
       if (pts.length) map.fitBounds(pts, { padding: [30, 30], maxZoom: 17 });
@@ -295,10 +440,15 @@
 
   // ---------- CSV ----------
   $("csvBtn").addEventListener("click", function () {
-    var cols = ["time", "lat", "lon", "accuracy_m", "speed_kmh", "strength_g", "noise_g", "size"];
+    var cols = ["time", "lat", "lon", "accuracy_m", "speed_kmh", "strength_g", "noise_g", "size", "label"];
     var lines = [cols.join(",")];
     bumps.forEach(function (b) {
-      lines.push(cols.map(function (c) { return b[c] === null || b[c] === undefined ? "" : b[c]; }).join(","));
+      lines.push(cols.map(function (c) {
+        var v = c === "size" ? sizeOf(b.strength_g) : b[c];
+        if (v === null || v === undefined) return "";
+        v = String(v);
+        return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+      }).join(","));
     });
     var blob = new Blob([lines.join("\n")], { type: "text/csv" });
     var a = document.createElement("a");
@@ -323,6 +473,7 @@
     setTimeout(function () { btn.textContent = "Delete all bumps"; }, 2000);
   });
 
+  showSettings();
   updateCounts();
 })();
 </script>
